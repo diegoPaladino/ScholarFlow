@@ -30,6 +30,9 @@ gemul_credenciais.tmp
 .env
 .env.*
 !.env.example
+scanner_settings.json
+scanner_settings.json.*.tmp
+FEEDBACK_ATUAL/
 *.pem
 *.key
 

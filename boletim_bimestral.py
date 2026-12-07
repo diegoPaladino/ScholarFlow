@@ -7,6 +7,7 @@ import tempfile
 from difflib import SequenceMatcher
 from decimal import Decimal, InvalidOperation
 from datetime import datetime
+from copy import deepcopy
 
 from student_sync import normalizar
 from disciplinas_historico import DISCIPLINAS
@@ -21,12 +22,35 @@ SCHEMA = {
         'ano': {'type': 'string'}, 'turma': {'type': 'string'},
         'notas': {'type': 'array', 'items': {
             'type': 'object', 'additionalProperties': False,
-            'properties': {key: {'type': 'string'} for key in ('disciplina', 'bimestre', 'nota')},
-            'required': ['disciplina', 'bimestre', 'nota'],
+            'properties': {key: {'type': 'string'} for key in ('disciplina', 'bimestre', 'nota', 'cabecalho_bimestre')},
+            'required': ['disciplina', 'bimestre', 'nota', 'cabecalho_bimestre'],
         }},
     },
     'required': ['numero_matricula', 'nome_aluno', 'ano', 'turma', 'notas'],
 }
+
+
+def conferir_periodos_extraidos(resultado):
+    """Require explicit column evidence on new AI readings; retain uncertain cells."""
+    original = deepcopy(resultado)
+    notas, pendencias = [], []
+    for item in resultado.get('notas', []):
+        header = normalizar(item.get('cabecalho_bimestre', ''))
+        periodos = re.findall(r'(?<!\d)([1-4])(?!\d)', header)
+        if (len(set(periodos)) != 1 or periodos[0] != str(item.get('bimestre', '')).strip()
+                or any(p in header for p in ('RECUP', 'MEDIA', 'TOTAL', 'FREQUENCIA', 'FALTAS', 'CONSELHO'))):
+            pendencias.append(deepcopy(item))
+        else:
+            notas.append(item)
+    return dict(resultado, notas=notas, pendencias_periodos=pendencias,
+                extracao_original=original)
+
+
+def exigir_periodos_conferidos(resultado):
+    if resultado.get('pendencias_periodos'):
+        raise ValueError('Há bimestres ambíguos. Confira o documento e resolva as pendências na revisão.')
+    if any(n.get('origem') == 'media' for n in resultado.get('notas', [])):
+        raise ValueError('Sugestões de média não podem ser lançadas como notas oficiais.')
 
 
 def validar(resultado, matricula, nome_esperado='', *, ano_selecionado=None):
@@ -50,6 +74,8 @@ def validar(resultado, matricula, nome_esperado='', *, ano_selecionado=None):
     notas, identidades = [], {}
     ignoradas = list(resultado.get('disciplinas_ignoradas') or [])
     for item in resultado.get('notas', []):
+        if item.get('origem') == 'media' or item.get('oficial') is False:
+            raise ValueError('Sugestões de média devem permanecer separadas das notas oficiais.')
         nome = str(item.get('disciplina') or '').strip()
         chave_disciplina = _chave_disciplina(nome)
         if chave_disciplina not in PADRAO_GEMUL:
@@ -58,7 +84,7 @@ def validar(resultado, matricula, nome_esperado='', *, ano_selecionado=None):
             continue
         nome = PADRAO_GEMUL[chave_disciplina]
         bimestre = str(item.get('bimestre') or '').strip()
-        nota = str(item.get('nota') or '').strip().replace(',', '.')
+        nota = str(item.get('nota') if item.get('nota') is not None else '').strip().replace(',', '.')
         if not nota or re.fullmatch(r'[-–—]+', nota):
             continue
         if not nome or bimestre not in {'1', '2', '3', '4'}:
@@ -76,9 +102,14 @@ def validar(resultado, matricula, nome_esperado='', *, ano_selecionado=None):
             continue
         identidades[chave] = valor
         notas.append({'disciplina': nome, 'bimestre': bimestre, 'nota': format(valor, 'f')})
-    if not notas:
+    if not notas and not resultado.get('pendencias_periodos'):
         raise ValueError('Nenhuma nota bimestral legível das disciplinas padrão do GEMUL encontrada no boletim.')
-    return dict(numero_matricula=matricula, nome_aluno=str(resultado.get('nome_aluno') or '').strip(),
+    metadados = {key: deepcopy(resultado[key]) for key in
+                 ('pendencias_periodos', 'extracao_original', 'sugestoes_media') if key in resultado}
+    if 'sugestoes_media' in metadados:
+        metadados['sugestoes_media'] = [s for s in metadados['sugestoes_media']
+            if s.get('numero_matricula') == matricula and str(s.get('ano')) == ano]
+    return dict(metadados, numero_matricula=matricula, nome_aluno=str(resultado.get('nome_aluno') or '').strip(),
                 numero_matricula_origem=origem, disciplinas_ignoradas=ignoradas,
                 ano=ano, turma=str(resultado.get('turma') or '').strip(), notas=notas)
 
@@ -207,6 +238,7 @@ def _selecionar(pagina, seletor, valor, timeout_ms):
 
 def preparar_tela(pagina, base_url, resultado, turma, disciplina, timeout_ms=15000):
     """Open the current-year filters and include transferred students."""
+    exigir_periodos_conferidos(resultado)
     ano_corrente = exigir_ano_corrente(resultado)
     pagina.goto(base_url.rstrip('/') + '/app/sca_lancamento_notasCon.asp', wait_until='domcontentloaded')
     ano = pagina.locator('#txtAnoLetivo')
@@ -327,6 +359,7 @@ class DisciplinaNaoDisponivel(RuntimeError):
 
 def lancar(pagina, base_url, resultado, turma, progresso=None, timeout_ms=15000):
     """Submit only reviewed bimonthly grades and independently reopen to verify them."""
+    exigir_periodos_conferidos(resultado)
     resultado = validar(resultado, resultado['numero_matricula'])
     exigir_ano_corrente(resultado)
     grupos = {}

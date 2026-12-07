@@ -129,7 +129,13 @@ class OrientacaoOcrTests(unittest.TestCase):
             def interagir(window):
                 buttons = {child.cget('text'): child for frame in window.winfo_children()
                            for child in frame.winfo_children() if isinstance(child, ttk.Button)}
-                canvas = next(child for child in window.winfo_children() if isinstance(child, tk.Canvas))
+                # The zoomable viewport now nests the canvas beside scrollbars.
+                children = window.winfo_children()
+                canvas = next(child for child in children + [c for frame in children for c in frame.winfo_children()]
+                              if isinstance(child, tk.Canvas))
+                buttons['Zoom +'].invoke()
+                self.assertEqual((canvas.image.width(), canvas.image.height()), (100, 150))
+                buttons['Ajustar à janela'].invoke()
                 buttons['Girar 90° à direita'].invoke()
                 self.assertEqual((canvas.image.width(), canvas.image.height()), (120, 80))
                 buttons['Girar 90° à esquerda'].invoke()

@@ -2456,7 +2456,7 @@ def calcular_chave_cache_ocr_arquivos(
     modelo: str,
 ) -> str:
     h = hashlib.sha256()
-    h.update(b"observacoes-ano-geral-v2-pdf-visual")
+    h.update(b"observacoes-ano-geral-v3-roi-confirmado")
     h.update(str(modelo or "").encode("utf-8"))
     h.update(str(OCR_IA_MAX_IMAGE_SIDE).encode("ascii"))
     h.update(str(OCR_IA_JPEG_QUALITY).encode("ascii"))
@@ -2468,6 +2468,8 @@ def calcular_chave_cache_ocr_arquivos(
         h.update(str(os.path.getsize(caminho_limpo)).encode("ascii"))
         h.update(calcular_hash_arquivo(caminho_limpo).encode("ascii"))
         selecao = recortes_por_arquivo.get(caminho_limpo)
+        if isinstance(selecao, dict) and (selecao.get('cancelado') or selecao.get('pendente')):
+            raise ValueError('Seleção OCR cancelada. Confirme as regiões antes de consultar o cache.')
         if isinstance(selecao, dict) and 'paginas' in selecao:
             h.update(repr(selecao['paginas']).encode('utf-8'))
         recorte, rotacao = transformacao_selecao_ocr(recortes_por_arquivo.get(caminho_limpo))
@@ -3363,8 +3365,18 @@ def selecionar_regiao_ocr_em_janela(parent: tk.Misc, caminho_arquivo: str, titul
     )
     instrucoes.pack(fill="x", padx=10, pady=(10, 4))
 
-    canvas = tk.Canvas(janela, width=largura_exibicao, height=altura_exibicao, bg="black", cursor="crosshair")
-    canvas.pack(fill="both", expand=True, padx=10, pady=10)
+    frame_canvas = ttk.Frame(janela)
+    frame_canvas.pack(fill='both', expand=True, padx=10, pady=10)
+    frame_canvas.grid_rowconfigure(0, weight=1)
+    frame_canvas.grid_columnconfigure(0, weight=1)
+    canvas = tk.Canvas(frame_canvas, width=largura_exibicao, height=altura_exibicao, bg="black", cursor="crosshair")
+    canvas.grid(row=0, column=0, sticky='nsew')
+    scroll_x = ttk.Scrollbar(frame_canvas, orient='horizontal', command=canvas.xview)
+    scroll_y = ttk.Scrollbar(frame_canvas, orient='vertical', command=canvas.yview)
+    scroll_x.grid(row=1, column=0, sticky='ew')
+    scroll_y.grid(row=0, column=1, sticky='ns')
+    canvas.configure(xscrollcommand=scroll_x.set, yscrollcommand=scroll_y.set,
+                     scrollregion=(0, 0, largura_exibicao, altura_exibicao))
 
     tk_image = ImageTk.PhotoImage(imagem_exibicao)
     canvas.create_image(0, 0, anchor="nw", image=tk_image)
@@ -3389,8 +3401,8 @@ def selecionar_regiao_ocr_em_janela(parent: tk.Misc, caminho_arquivo: str, titul
             canvas.coords(estado["retangulo"], x1, y1, x2, y2)
 
     def ao_pressionar(event):
-        x = limitar(event.x, 0, largura_exibicao)
-        y = limitar(event.y, 0, altura_exibicao)
+        x = limitar(canvas.canvasx(event.x), 0, largura_exibicao)
+        y = limitar(canvas.canvasy(event.y), 0, altura_exibicao)
         estado["inicio"] = (x, y)
         estado["coords"] = None
         atualizar_retangulo(x, y, x, y)
@@ -3399,16 +3411,16 @@ def selecionar_regiao_ocr_em_janela(parent: tk.Misc, caminho_arquivo: str, titul
         if not estado["inicio"]:
             return
         x1, y1 = estado["inicio"]
-        x2 = limitar(event.x, 0, largura_exibicao)
-        y2 = limitar(event.y, 0, altura_exibicao)
+        x2 = limitar(canvas.canvasx(event.x), 0, largura_exibicao)
+        y2 = limitar(canvas.canvasy(event.y), 0, altura_exibicao)
         atualizar_retangulo(x1, y1, x2, y2)
 
     def ao_soltar(event):
         if not estado["inicio"]:
             return
         x1, y1 = estado["inicio"]
-        x2 = limitar(event.x, 0, largura_exibicao)
-        y2 = limitar(event.y, 0, altura_exibicao)
+        x2 = limitar(canvas.canvasx(event.x), 0, largura_exibicao)
+        y2 = limitar(canvas.canvasy(event.y), 0, altura_exibicao)
         if abs(x2 - x1) < 5 or abs(y2 - y1) < 5:
             estado["coords"] = None
             status_var.set("Selecao muito pequena. Refaca o arraste ou use 'Imagem inteira'.")
@@ -3418,10 +3430,10 @@ def selecionar_regiao_ocr_em_janela(parent: tk.Misc, caminho_arquivo: str, titul
         direita = max(x1, x2)
         baixo = max(y1, y2)
         estado["coords"] = (
-            int(esquerda / escala),
-            int(topo / escala),
-            int(direita / escala),
-            int(baixo / escala),
+            round(esquerda * imagem.width / largura_exibicao),
+            round(topo * imagem.height / altura_exibicao),
+            round(direita * imagem.width / largura_exibicao),
+            round(baixo * imagem.height / altura_exibicao),
         )
         status_var.set("Recorte definido. Pressione Enter ou clique em 'Confirmar recorte'.")
 
@@ -3430,6 +3442,20 @@ def selecionar_regiao_ocr_em_janela(parent: tk.Misc, caminho_arquivo: str, titul
     canvas.bind("<ButtonRelease-1>", ao_soltar)
 
     resultado = {"valor": None}
+
+    def ajustar_zoom(fator=None):
+        nonlocal escala, largura_exibicao, altura_exibicao
+        escala = (min(limite_largura / imagem.width, limite_altura / imagem.height, 1.0)
+                  if fator is None else max(0.1, min(3.0, escala * fator)))
+        largura_exibicao = max(1, int(imagem.width * escala))
+        altura_exibicao = max(1, int(imagem.height * escala))
+        estado.update(inicio=None, retangulo=None, coords=None)
+        canvas.delete('all')
+        canvas.image = ImageTk.PhotoImage(imagem.resize((largura_exibicao, altura_exibicao), Image.LANCZOS))
+        canvas.create_image(0, 0, anchor='nw', image=canvas.image)
+        canvas.configure(width=min(largura_exibicao, limite_largura), height=min(altura_exibicao, limite_altura),
+                         scrollregion=(0, 0, largura_exibicao, altura_exibicao))
+        status_var.set('Zoom alterado. Selecione novamente a região; use as barras para navegar.')
 
     def girar(graus):
         nonlocal imagem, escala, largura_exibicao, altura_exibicao
@@ -3442,6 +3468,7 @@ def selecionar_regiao_ocr_em_janela(parent: tk.Misc, caminho_arquivo: str, titul
         exibicao = imagem.resize((largura_exibicao, altura_exibicao), Image.LANCZOS)
         canvas.delete('all')
         canvas.configure(width=largura_exibicao, height=altura_exibicao)
+        canvas.configure(scrollregion=(0, 0, largura_exibicao, altura_exibicao))
         canvas.image = ImageTk.PhotoImage(exibicao)
         canvas.create_image(0, 0, anchor='nw', image=canvas.image)
         status_var.set('Imagem girada. Selecione a área novamente ou use Imagem inteira.')
@@ -3452,6 +3479,13 @@ def selecionar_regiao_ocr_em_janela(parent: tk.Misc, caminho_arquivo: str, titul
         return coords
 
     def confirmar():
+        if estado['coords'] is None:
+            status_var.set("Delimite uma região ou escolha explicitamente 'Imagem inteira'.")
+            return
+        if not messagebox.askokcancel('Contexto OCR',
+                'O recorte inclui os cabeçalhos das colunas, períodos letivos e identificação necessários? '
+                'Se faltarem, cancele e refaça a seleção.', parent=janela):
+            return
         resultado["valor"] = selecao_atual(estado["coords"])
         janela.destroy()
 
@@ -3464,6 +3498,14 @@ def selecionar_regiao_ocr_em_janela(parent: tk.Misc, caminho_arquivo: str, titul
         resultado["valor"] = OCR_SELECTOR_CANCELLED
         janela.destroy()
 
+    def ignorar_pagina():
+        resultado['valor'] = {'excluir': True}
+        janela.destroy()
+
+    def pagina_anterior():
+        resultado['valor'] = {'navegar': -1}
+        janela.destroy()
+
     ttk.Label(janela, textvariable=status_var, justify="left").pack(fill="x", padx=10, pady=(0, 8))
 
     frame_botoes = ttk.Frame(janela)
@@ -3473,6 +3515,15 @@ def selecionar_regiao_ocr_em_janela(parent: tk.Misc, caminho_arquivo: str, titul
     ttk.Button(frame_botoes, text="Girar 90° à esquerda", command=lambda: girar(-90)).pack(side="left", padx=4)
     ttk.Button(frame_botoes, text="Girar 90° à direita", command=lambda: girar(90)).pack(side="left", padx=4)
     ttk.Button(frame_botoes, text="Cancelar", command=cancelar).pack(side="right")
+    frame_zoom = ttk.Frame(janela)
+    frame_zoom.pack(fill='x', padx=10, pady=(0, 8))
+    ttk.Button(frame_zoom, text='Zoom +', command=lambda: ajustar_zoom(1.25)).pack(side='left')
+    ttk.Button(frame_zoom, text='Zoom −', command=lambda: ajustar_zoom(0.8)).pack(side='left', padx=4)
+    ttk.Button(frame_zoom, text='Ajustar à janela', command=ajustar_zoom).pack(side='left')
+    if extensao == '.pdf':
+        ttk.Button(frame_botoes, text='Ignorar página', command=ignorar_pagina).pack(side='left', padx=4)
+        if pagina:
+            ttk.Button(frame_botoes, text='Página anterior', command=pagina_anterior).pack(side='left', padx=4)
 
     janela.bind("<Return>", lambda _event: confirmar())
     janela.bind("<Escape>", lambda _event: cancelar())
@@ -3493,13 +3544,18 @@ def coletar_recortes_ocr(parent: tk.Misc, caminhos: List[str], titulo_prefixo: s
             from pdf_ocr import contar_paginas_pdf
             try:
                 total = contar_paginas_pdf(caminho)
-                paginas = []
-                for pagina in range(total):
+                paginas = [None] * total
+                pagina = 0
+                while pagina < total:
                     resultado = selecionar_regiao_ocr_em_janela(
                         parent, caminho, f'{titulo} - Pagina {pagina + 1}/{total}', pagina)
                     if resultado is OCR_SELECTOR_CANCELLED:
                         return OCR_SELECTOR_CANCELLED
-                    paginas.append(resultado)
+                    if isinstance(resultado, dict) and resultado.get('navegar') == -1:
+                        pagina = max(0, pagina - 1)
+                        continue
+                    paginas[pagina] = resultado
+                    pagina += 1
                 recortes[caminho] = {'paginas': paginas}
                 continue
             except Exception as exc:
@@ -3522,13 +3578,21 @@ def preparar_caminhos_para_ocr(
 
     for caminho in caminhos_arquivo:
         caminho_limpo = str(caminho or "").strip()
+        if isinstance(recortes_por_arquivo.get(caminho_limpo), dict) and (
+                recortes_por_arquivo[caminho_limpo].get('cancelado') or recortes_por_arquivo[caminho_limpo].get('pendente')):
+            raise ValueError('Seleção OCR cancelada. Reabra as regiões e confirme antes de ler com IA.')
         extensao = os.path.splitext(caminho_limpo)[1].lower()
         if extensao == '.pdf':
             from pdf_ocr import contar_paginas_pdf
             selecao_pdf = recortes_por_arquivo.get(caminho_limpo) or {}
             paginas = selecao_pdf.get('paginas', [])
             try:
-                for pagina in range(contar_paginas_pdf(caminho_limpo)):
+                total_paginas = contar_paginas_pdf(caminho_limpo)
+                if 'paginas' in selecao_pdf and len(paginas) != total_paginas:
+                    raise ValueError('O número de páginas mudou. Selecione novamente as regiões OCR.')
+                for pagina in range(total_paginas):
+                    if pagina < len(paginas) and isinstance(paginas[pagina], dict) and paginas[pagina].get('excluir'):
+                        continue
                     with tempfile.NamedTemporaryFile(delete=False, suffix='.png') as arquivo:
                         renderizado = arquivo.name
                     try:
@@ -3584,6 +3648,8 @@ def preparar_caminhos_para_ocr(
         temporarios.append(caminho_temporario)
         caminhos_processados.append(caminho_temporario)
 
+    if not caminhos_processados:
+        raise ValueError('Nenhuma página autorizada para OCR. Refaça a seleção.')
     return caminhos_processados, temporarios
 
 
@@ -3753,6 +3819,14 @@ def extrair_campos_boletim_com_openai(caminhos, model=""):
             "não confunda notas finais, recuperação, faltas ou carga horária com notas bimestrais. "
             "Há vários modelos: boletim, ficha individual do estudante/criança e tabelas com cabeçalhos em mais de uma linha. "
             "Leia pelas colunas 1º, 2º, 3º e 4º bimestres e suas subcolunas NT/Nota. "
+            "Para cada célula, copie literalmente o cabeçalho do período em cabecalho_bimestre. "
+            "O bimestre vem exclusivamente desse cabeçalho, nunca da ordem das notas encontradas. "
+            "Preserve lacunas anteriores, intermediárias e posteriores: vazio, 8,0, 7,0, vazio "
+            "nos períodos 1, 2, 3, 4 significa somente bimestre 2 = 8,0 e bimestre 3 = 7,0. "
+            "Cabeçalhos podem estar fora de ordem ou mostrar apenas o 2º, 3º ou 4º bimestre. "
+            "Se o cabeçalho estiver ausente, cortado ou ambíguo, preserve a nota e a disciplina, "
+            "use bimestre vazio e copie o cabeçalho legível (ou vazio) para revisão humana. "
+            "Não misture alunos, páginas de documentos distintos ou anos letivos. "
             "CH é carga horária, CONS é conselho, MD é média: não são notas bimestrais. "
             "Arte equivale a Artes. Não confunda Matemática Lúdica com Matemática nem Leitura e Fluência com Língua Portuguesa. "
             "A matrícula impressa pertence à escola de origem; extraia-a como está, sem tentar convertê-la para o GEMUL. "
@@ -3774,7 +3848,8 @@ def extrair_campos_boletim_com_openai(caminhos, model=""):
             timeout=OCR_IA_TIMEOUT_SEGUNDOS, tentativas=OCR_IA_TENTATIVAS)
         resposta_json = json.loads(corpo)
         record_usage(resposta_json)
-        return parse_json_seguro(extrair_texto_resposta_openai(resposta_json))
+        return boletim_bimestral.conferir_periodos_extraidos(
+            parse_json_seguro(extrair_texto_resposta_openai(resposta_json)))
 
 
 def extrair_campos_documento_civil_com_openai(caminho_arquivo: Any, model: str = "") -> Dict[str, Any]:
@@ -4885,10 +4960,15 @@ def obter_matricula():
         )
 
         if not solicitar_recorte:
+            # Automatic discovery must not silently authorize the whole document.
+            recortes_historico_por_arquivo.clear()
+            recortes_historico_por_arquivo.update({c: {'pendente': True} for c in caminhos})
             return caminhos
 
         recortes = coletar_recortes_ocr(root, list(caminhos), "Selecionar area OCR do historico")
         if recortes is OCR_SELECTOR_CANCELLED:
+            recortes_historico_por_arquivo.clear()
+            recortes_historico_por_arquivo.update({c: {'cancelado': True} for c in caminhos})
             return []
         recortes_historico_por_arquivo.clear()
         recortes_historico_por_arquivo.update(recortes)
@@ -5760,6 +5840,10 @@ def obter_matricula():
             if not caminhos_scan:
                 return
 
+        if any(isinstance(recortes_historico_por_arquivo.get(c), dict) and
+               recortes_historico_por_arquivo[c].get('pendente') for c in caminhos_scan):
+            editar_regioes_ocr('historico')
+
         modelo_ia = OCR_IA_MODEL_PADRAO
         try:
             chave_cache_ocr = calcular_chave_cache_ocr_arquivos(
@@ -5918,6 +6002,18 @@ def obter_matricula():
         cabecalho = ttk.Frame(janela, padding=10)
         cabecalho.pack(fill='x')
         ttk.Label(cabecalho, text=f"Aluno: {resultado['nome_aluno']} | Matrícula: {matricula}").pack(anchor='w')
+        pendencias_conferidas = tk.BooleanVar(value=False)
+        if resultado.get('pendencias_periodos'):
+            detalhes = tk.Text(cabecalho, height=4, wrap='word')
+            detalhes.insert('1.0', 'Bimestres ambíguos — confira o original e corrija na tabela:\n' +
+                            json.dumps(resultado['pendencias_periodos'], ensure_ascii=False, indent=2))
+            detalhes.configure(state='disabled')
+            detalhes.pack(fill='x')
+            ttk.Checkbutton(cabecalho, text='Conferi as pendências no original e corrigi os bimestres abaixo.',
+                            variable=pendencias_conferidas).pack(anchor='w')
+        if resultado.get('sugestoes_media'):
+            ttk.Label(cabecalho, text=f"{len(resultado['sugestoes_media'])} sugestões de média guardadas separadamente (não oficiais).",
+                      foreground='#805000').pack(anchor='w')
         if resultado.get('numero_matricula_origem'):
             ttk.Label(cabecalho, text=f"Matrícula na escola de origem: {resultado['numero_matricula_origem']}").pack(anchor='w')
         ano_boletim = tk.StringVar(value=resultado['ano'])
@@ -5946,6 +6042,13 @@ def obter_matricula():
         tabela.pack(fill='both', expand=True)
         for linha in boletim_bimestral.linhas_conferencia(resultado['notas']):
             tabela.insert('', 'end', values=linha)
+        disciplinas_visiveis = {tabela.item(i, 'values')[0] for i in tabela.get_children()}
+        for pendencia in resultado.get('pendencias_periodos', []):
+            chave = boletim_bimestral._chave_disciplina(pendencia.get('disciplina', ''))
+            nome = boletim_bimestral.PADRAO_GEMUL.get(chave)
+            if nome and nome not in disciplinas_visiveis:
+                tabela.insert('', 'end', values=[nome, '', '', '', ''])
+                disciplinas_visiveis.add(nome)
         editor = ttk.Frame(janela, padding=10)
         editor.pack(fill='x')
         disciplina_edit = tk.StringVar()
@@ -5991,6 +6094,11 @@ def obter_matricula():
             novo = dict(resultado, ano=ano_boletim.get(), turma=turma_boletim.get(),
                         notas=boletim_bimestral.notas_da_conferencia(
                             [tabela.item(i, 'values') for i in tabela.get_children()]))
+            if pendencias_conferidas.get():
+                novo['pendencias_periodos'] = []
+            # Preserve simulations without inserting them into official grade cells.
+            if estado_boletim.get('resultado', {}).get('sugestoes_media'):
+                novo['sugestoes_media'] = estado_boletim['resultado']['sugestoes_media']
             validado = boletim_bimestral.salvar(os.path.dirname(os.path.abspath(__file__)), matricula,
                                                novo, estado_boletim['arquivos'])
             estado_boletim['resultado'] = validado
@@ -6069,6 +6177,22 @@ def obter_matricula():
         acoes = ttk.Frame(janela, padding=10)
         acoes.pack(fill='x')
         ttk.Button(acoes, text='Salvar revisão', command=salvar_local).pack(side='left')
+        def complementar_media():
+            import boletim_media
+            try:
+                atual = salvar_revisao()
+                boletim_bimestral.exigir_periodos_conferidos(atual)
+                def guardar(simulacao):
+                    if (re.sub(r'\D', '', numero_matricula_var.get()) != matricula or
+                            ano_var.get().strip() != ano_boletim.get()):
+                        raise ValueError('Aluno ou ano mudou. Reabra a revisão.')
+                    estado_boletim['resultado'] = boletim_bimestral.salvar(
+                        os.path.dirname(os.path.abspath(__file__)), matricula, simulacao, estado_boletim['arquivos'])
+                    progresso_boletim_var.set('Sugestões de média guardadas separadamente; nenhuma nota oficial alterada.')
+                boletim_media.abrir_previa(janela, atual, guardar)
+            except (ValueError, OSError) as exc:
+                messagebox.showwarning('Média', str(exc), parent=janela)
+        ttk.Button(acoes, text='Complementar notas pela média', command=complementar_media).pack(side='left', padx=4)
         ttk.Button(acoes, text='Abrir disciplina no GEMUL', command=abrir_no_gemul).pack(side='right')
         botao_lancar_boletim = ttk.Button(acoes, text='Lançar notas do boletim', command=lancar_boletim_no_gemul)
         botao_lancar_boletim.pack(side='right', padx=8)
@@ -6210,6 +6334,58 @@ def obter_matricula():
 
         threading.Thread(target=worker_documento, daemon=True).start()
 
+    # Acquisition only: completion never invokes OCR or submits school records.
+    from scanner_ui import ScannerUI
+
+    def editar_regioes_ocr(tipo):
+        if ocr_estado['ativo']:
+            return
+        caminhos = (obter_caminhos_scan() if tipo == 'historico' else
+                    list(estado_boletim['arquivos']) if tipo == 'boletim' else obter_caminhos_documento())
+        if not caminhos:
+            return
+        destino = (recortes_historico_por_arquivo if tipo == 'historico' else
+                   estado_boletim['recortes'] if tipo == 'boletim' else recortes_documento_por_arquivo)
+        ocr_estado['ativo'] = True
+        try:
+            selecao = coletar_recortes_ocr(root, caminhos, 'Regiões OCR — ' + tipo)
+            destino.clear()
+            if selecao is OCR_SELECTOR_CANCELLED:
+                destino.update({c: {'cancelado': True} for c in caminhos})
+            else:
+                destino.update(selecao)
+            if tipo == 'boletim':
+                estado_boletim['resultado'] = None
+        except Exception as exc:
+            destino.clear()
+            destino.update({c: {'cancelado': True} for c in caminhos})
+            messagebox.showerror('Regiões OCR', str(exc), parent=root)
+        finally:
+            ocr_estado['ativo'] = False
+
+    def carregar_pdf_digitalizado(tipo, caminho):
+        if tipo == 'historico':
+            recortes_historico_por_arquivo.clear()
+            atualizar_campo_arquivos([caminho])
+            status_scan_var.set('PDF digitalizado carregado para leitura.')
+        elif tipo == 'boletim':
+            estado_boletim.update(arquivos=[caminho], recortes={}, resultado=None)
+            arquivo_boletim_var.set(caminho)
+            status_boletim_var.set('PDF digitalizado carregado para leitura.')
+        elif tipo == 'documento':
+            recortes_documento_por_arquivo.clear()
+            atualizar_campo_documentos([caminho])
+            status_documento_var.set('PDF digitalizado carregado para leitura.')
+        # Delivery and ROI run on Tk's thread; neither starts an API request.
+        editar_regioes_ocr(tipo)
+
+    scanner_ui = ScannerUI(
+        root, os.path.dirname(os.path.abspath(__file__)),
+        busy=lambda: ocr_estado['ativo'] or lancamento_em_andamento['ativo'],
+        reserve=lambda ativo: ocr_estado.update(ativo=ativo),
+        context=lambda: (numero_matricula_var.get(), ano_var.get()),
+    )
+
     formulario, barra_acoes = criar_area_formulario(root)
     formulario.grid_columnconfigure(1, weight=1)
     formulario.grid_columnconfigure(3, weight=1)
@@ -6237,8 +6413,14 @@ def obter_matricula():
     tk.Label(frame_arquivo_historico, textvariable=status_scan_var, anchor='w',
              justify='left', wraplength=420).pack(fill='x')
     ttk.Button(formulario, text="Arquivos...", command=selecionar_arquivo_scan).grid(row=1, column=4, padx=5, pady=5)
-    botao_ler_ia = ttk.Button(formulario, text="Ler com IA", command=carregar_dados_com_ia)
-    botao_ler_ia.grid(row=1, column=5, padx=5, pady=5)
+    botoes_historico = ttk.Frame(formulario)
+    botoes_historico.grid(row=1, column=5, padx=5, pady=5)
+    ttk.Button(botoes_historico, text='Digitalizar...', command=lambda: scanner_ui.open(
+        'histórico', lambda caminho: carregar_pdf_digitalizado('historico', caminho),
+        lambda: (arquivo_scan_var.get(), repr(recortes_historico_por_arquivo)))).pack(fill='x')
+    botao_ler_ia = ttk.Button(botoes_historico, text="Ler com IA", command=carregar_dados_com_ia)
+    botao_ler_ia.pack(fill='x')
+    ttk.Button(botoes_historico, text='Rever regiões OCR', command=lambda: editar_regioes_ocr('historico')).pack(fill='x')
     ttk.Label(formulario, text='Arquivo(s) do Boletim:').grid(row=2, column=2, padx=10, pady=5, sticky='e')
     frame_arquivo_boletim = ttk.Frame(formulario)
     frame_arquivo_boletim.grid(row=2, column=3, padx=10, pady=5, sticky='we')
@@ -6248,14 +6430,24 @@ def obter_matricula():
     ttk.Button(formulario, text='Boletim...', command=selecionar_boletim).grid(row=2, column=4, padx=5, pady=5)
     botoes_boletim = ttk.Frame(formulario)
     botoes_boletim.grid(row=2, column=5, padx=5, pady=5)
+    ttk.Button(botoes_boletim, text='Digitalizar...', command=lambda: scanner_ui.open(
+        'boletim', lambda caminho: carregar_pdf_digitalizado('boletim', caminho),
+        lambda: (arquivo_boletim_var.get(), repr(estado_boletim)))).pack(fill='x')
     ttk.Button(botoes_boletim, text='Ler boletim com IA', command=ler_boletim_com_ia).pack(fill='x')
     ttk.Button(botoes_boletim, text='Revisar boletim', command=revisar_boletim).pack(fill='x')
+    ttk.Button(botoes_boletim, text='Rever regiões OCR', command=lambda: editar_regioes_ocr('boletim')).pack(fill='x')
 
     ttk.Label(formulario, text="Arquivo(s) do Documento:").grid(row=3, column=2, padx=10, pady=5, sticky="e")
     ttk.Entry(formulario, textvariable=arquivo_documento_var, width=45).grid(row=3, column=3, padx=10, pady=5, sticky="we")
     ttk.Button(formulario, text="Documento...", command=selecionar_arquivo_documento).grid(row=3, column=4, padx=5, pady=5)
-    botao_ler_documento = ttk.Button(formulario, text="Ler Documento", command=carregar_documento_com_ia)
-    botao_ler_documento.grid(row=3, column=5, padx=5, pady=5)
+    botoes_documento = ttk.Frame(formulario)
+    botoes_documento.grid(row=3, column=5, padx=5, pady=5)
+    ttk.Button(botoes_documento, text='Digitalizar...', command=lambda: scanner_ui.open(
+        'documento civil', lambda caminho: carregar_pdf_digitalizado('documento', caminho),
+        lambda: (arquivo_documento_var.get(), repr(recortes_documento_por_arquivo)))).pack(fill='x')
+    botao_ler_documento = ttk.Button(botoes_documento, text="Ler Documento", command=carregar_documento_com_ia)
+    botao_ler_documento.pack(fill='x')
+    ttk.Button(botoes_documento, text='Rever regiões OCR', command=lambda: editar_regioes_ocr('documento')).pack(fill='x')
 
     ttk.Label(formulario, text="Nome da Escola:").grid(row=3, column=0, padx=10, pady=5)
     escola_combobox = ttk.Combobox(formulario, textvariable=nome_escola_var, values=ESCOLAS_SUGERIDAS)

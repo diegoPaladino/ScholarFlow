@@ -4,6 +4,22 @@
   "orientacao": "Sempre que o codigo for alterado, adicionar uma nova entrada em 'alteracoes' com data, resumo, arquivos e impactos.",
   "alteracoes": [
     {
+      "data": "2026-12-07",
+      "tipo": "Report-card period evidence, scanner compatibility, OCR regions and average simulations",
+      "arquivos": ["main.py", "boletim_bimestral.py", "boletim_media.py", "scanner_service.py", "scanner_ui.py", "README.md", "test_boletim_periodos.py", "test_boletim_media.py", "test_scanner_modes.py", "test_scanner_service.py", "test_scanner_ui.py", "test_ocr_workflow.py", "test_orientacao_ocr.py"],
+      "resumo": [
+        "Require explicit printed period headers on new OpenAI readings; preserve original extraction and ambiguous cells for human review; block unresolved periods from GEMUL.",
+        "Restore automatic OCR region selection after scanning and independent region editing for history, report card and civil documents; add zoom, previous-page navigation, page exclusion and cancellation guards.",
+        "Preserve native scanner sources and add an opt-in simplex compatibility mode through duplex acquisition with fronts-only output; keep diagnostics transient and redact raw console content.",
+        "Add Decimal average simulations with explicit completed-period eligibility, at least two reviewed reference grades and separate non-official persistence; no estimated grades enter GEMUL."
+      ],
+      "validacao": [
+        "Synthetic unit, PDF, mocked scanner and Tk interaction checks; final results are recorded in the private FEEDBACK_ATUAL delivery.",
+        "General regression runs in a disposable workspace; external Python connections are blocked and real API/GEMUL operations are not authorized by this cycle.",
+        "Physical scanner validation and separately authorized real API validation remain required. Native simplex exit code 1 has no confirmed device-level root cause; compatibility mode is an explicit mitigation."
+      ]
+    },
+    {
       "data": "2026-10-23",
       "tipo": "boletins de outras unidades e disciplinas padrao do GEMUL",
       "arquivos": [

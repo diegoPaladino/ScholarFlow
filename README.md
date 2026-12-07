@@ -22,6 +22,18 @@ The current browser workflow is specific to the GEMUL school system and requires
 
 ## Run on Windows
 
+### Report-card periods, scanning and OCR review
+
+Automatically discovered history files open the region selector when **Ler com IA** is requested. Discovery invalidates earlier document selections; cancelled or unconfirmed regions cannot use the history cache or start external reading.
+
+New OpenAI report-card readings include the printed period header for each grade. Grades without a clear matching header remain in a pending list, with the original extraction retained locally. In **Revisar boletim**, compare these cells with the original, correct their periods and explicitly acknowledge the pending items. Unresolved periods block GEMUL preparation and submission. Empty periods retain their positions; numerical zero remains a grade. Existing cached readings should also be checked against their original document before submission.
+
+In each document area, **Digitalizar...** acquires a PDF using the existing NAPS2/eSCL profile (300 DPI, A4, color, NAPS2 OCR disabled). Successful acquisition opens the existing OCR region selector automatically. Use **Rever regiões OCR** to change or remove selections. The selector supports rotation, zoom, scrollbars, previous-page navigation, skipping PDF pages and an explicit full-page option. Keep the student's identification, year and period headers inside the selected region. Confirm the contextual warning before accepting a crop. Closing or cancelling the selector blocks AI reading until regions are confirmed again. Confirming regions does not call the API; use the document's reading button separately. Source documents are preserved. Changed selections and rotations invalidate the history OCR cache.
+
+Native **Simplex** uses `--source feeder`; **Duplex** and **Mesa** retain their existing sources. If native simplex fails while duplex works, **Configurar scanner** offers an optional **Simplex compatível** mode. It captures with duplex and retains pages 1, 3, 5… as fronts. The option starts disabled and requires an even page count and blank-page exclusion disabled in the NAPS2 profile. Check front/back order on synthetic sheets before operational use. There is no automatic retry or driver replacement. Scanner failures show the requested mode and exit code; console diagnostics are read transiently and never returned verbatim. Native simplex failure code 1 still requires device-level diagnosis; automated tests do not prove physical scanning works.
+
+In **Revisar boletim**, **Complementar notas pela média** opens a simulation. First check the original grades, explicitly declare the last completed period and select eligible completed periods. **Gerar prévia** requires at least two valid reference grades per subject and shows their periods and values. Select suggestions individually or use **Selecionar todas** / **Desmarcar todas**, then confirm or cancel. Suggestions use Decimal arithmetic with two decimal places and ROUND_HALF_UP, and retain their references, method, student and year. They are highlighted separately, stored outside official grades and never submitted to GEMUL. Confirming suggestions does not initiate a launch. Future-period eligibility relies on the operator's explicit confirmation of the school calendar. Institutional authorization for official imputation has not been configured.
+
 Use Python 3.10 or later with Tkinter installed. Dependencies are currently unpinned; validate them in your environment.
 
 ```powershell
