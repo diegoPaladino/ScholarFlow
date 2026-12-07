@@ -5983,34 +5983,51 @@ def obter_matricula():
         status_boletim_var.set('Boletim selecionado para leitura.')
 
     def revisar_boletim():
+        from boletim_revisao import RevisaoBoletim, indicadores
         resultado = estado_boletim.get('resultado')
         matricula = re.sub(r'\D', '', numero_matricula_var.get())
         if not resultado or resultado['numero_matricula'] != matricula:
             messagebox.showinfo('Boletim', 'Leia um boletim para esta matrícula primeiro.', parent=root)
             return
         try:
+            revisao = RevisaoBoletim(resultado)
             resultado = boletim_bimestral.validar(
-                resultado, matricula, ano_selecionado=ano_var.get())
+                revisao.resultado, matricula, ano_selecionado=ano_var.get())
+            revisao.resultado = resultado
             estado_boletim['resultado'] = resultado
         except ValueError as exc:
             messagebox.showwarning('Boletim', str(exc), parent=root)
             return
         janela = tk.Toplevel(root)
         janela.title(f'Boletim bimestral — {matricula} — revisar notas')
-        janela.geometry('850x580')
-        janela.minsize(800, 500)
+        largura_revisao = max(800, min(1100, root.winfo_screenwidth() - 80))
+        altura_revisao = max(550, min(820, root.winfo_screenheight() - 100))
+        janela.geometry(f'{largura_revisao}x{altura_revisao}')
+        janela.minsize(min(900, largura_revisao), min(650, altura_revisao))
+        arquivos_revisao = tuple(estado_boletim['arquivos'])
+        fonte_revisao = json.dumps(resultado['extracao_original'], sort_keys=True, ensure_ascii=False)
         cabecalho = ttk.Frame(janela, padding=10)
         cabecalho.pack(fill='x')
         ttk.Label(cabecalho, text=f"Aluno: {resultado['nome_aluno']} | Matrícula: {matricula}").pack(anchor='w')
         pendencias_conferidas = tk.BooleanVar(value=False)
-        if resultado.get('pendencias_periodos'):
-            detalhes = tk.Text(cabecalho, height=4, wrap='word')
-            detalhes.insert('1.0', 'Bimestres ambíguos — confira o original e corrija na tabela:\n' +
-                            json.dumps(resultado['pendencias_periodos'], ensure_ascii=False, indent=2))
-            detalhes.configure(state='disabled')
-            detalhes.pack(fill='x')
-            ttk.Checkbutton(cabecalho, text='Conferi as pendências no original e corrigi os bimestres abaixo.',
-                            variable=pendencias_conferidas).pack(anchor='w')
+        resumo_integridade = tk.StringVar()
+        ttk.Label(cabecalho, textvariable=resumo_integridade).pack(anchor='w')
+        ttk.Checkbutton(cabecalho, text='Conferi todas as notas da tabela com o documento original.',
+                        variable=pendencias_conferidas).pack(anchor='w')
+        registros_frame = ttk.LabelFrame(janela, text='Registros do JSON e motivos da importação')
+        registros_frame.pack(fill='x', padx=10, pady=4)
+        registros_tabela = ttk.Treeview(registros_frame,
+            columns=('id', 'disciplina', 'bimestre', 'nota', 'status', 'motivo'), show='headings', height=3)
+        for coluna, largura in [('id', 35), ('disciplina', 180), ('bimestre', 140),
+                                 ('nota', 65), ('status', 85), ('motivo', 390)]:
+            registros_tabela.heading(coluna, text=coluna.capitalize())
+            registros_tabela.column(coluna, width=largura, minwidth=30)
+        registros_scroll = ttk.Scrollbar(registros_frame, orient='vertical', command=registros_tabela.yview)
+        registros_tabela.configure(yscrollcommand=registros_scroll.set)
+        registros_scroll.pack(side='right', fill='y')
+        registros_tabela.pack(fill='x', expand=True)
+        motivo_registro = tk.StringVar(value='Selecione um registro para conferir o motivo completo.')
+        ttk.Label(registros_frame, textvariable=motivo_registro, wraplength=920).pack(fill='x')
         if resultado.get('sugestoes_media'):
             ttk.Label(cabecalho, text=f"{len(resultado['sugestoes_media'])} sugestões de média guardadas separadamente (não oficiais).",
                       foreground='#805000').pack(anchor='w')
@@ -6040,21 +6057,13 @@ def obter_matricula():
         tabela.configure(yscrollcommand=scroll.set)
         scroll.pack(side='right', fill='y')
         tabela.pack(fill='both', expand=True)
-        for linha in boletim_bimestral.linhas_conferencia(resultado['notas']):
-            tabela.insert('', 'end', values=linha)
-        disciplinas_visiveis = {tabela.item(i, 'values')[0] for i in tabela.get_children()}
-        for pendencia in resultado.get('pendencias_periodos', []):
-            chave = boletim_bimestral._chave_disciplina(pendencia.get('disciplina', ''))
-            nome = boletim_bimestral.PADRAO_GEMUL.get(chave)
-            if nome and nome not in disciplinas_visiveis:
-                tabela.insert('', 'end', values=[nome, '', '', '', ''])
-                disciplinas_visiveis.add(nome)
         editor = ttk.Frame(janela, padding=10)
         editor.pack(fill='x')
         disciplina_edit = tk.StringVar()
         bimestre_edit = tk.StringVar(value='1')
         nota_edit = tk.StringVar()
-        ttk.Entry(editor, textvariable=disciplina_edit, width=40, state='readonly').pack(side='left', fill='x', expand=True)
+        ttk.Combobox(editor, textvariable=disciplina_edit, values=sorted(boletim_bimestral.PADRAO_GEMUL.values()),
+                     width=35, state='readonly').pack(side='left', fill='x', expand=True)
         ttk.Label(editor, text='Bimestre:').pack(side='left', padx=(8, 0))
         seletor_bimestre = ttk.Combobox(editor, textvariable=bimestre_edit, values=['1', '2', '3', '4'], state='readonly', width=5)
         seletor_bimestre.pack(side='left', padx=5)
@@ -6079,23 +6088,109 @@ def obter_matricula():
         tabela.bind('<ButtonRelease-1>', selecionar_celula)
 
         def aplicar_correcao():
-            if tabela.selection():
-                selecionada = tabela.selection()[0]
-                valores = list(tabela.item(selecionada, 'values'))
-                valores[int(bimestre_edit.get())] = nota_edit.get().strip()
-                tabela.item(selecionada, values=valores)
+            try:
+                revisao.corrigir(disciplina_edit.get(), bimestre_edit.get(), nota_edit.get())
+                atualizar_visual()
+            except ValueError as exc:
+                messagebox.showwarning('Correção de nota', str(exc), parent=janela)
         ttk.Button(editor, text='Aplicar correção', command=aplicar_correcao).pack(side='left', padx=5)
 
-        def salvar_revisao():
+        def linhas_atuais():
+            return [tabela.item(i, 'values') for i in tabela.get_children()]
+
+        def conferir_contexto():
             if re.sub(r'\D', '', numero_matricula_var.get()) != matricula:
                 raise ValueError('A matrícula selecionada mudou. Reabra a revisão do boletim.')
             if ano_var.get().strip() != ano_boletim.get():
                 raise ValueError('O ano selecionado mudou. Reabra a revisão do boletim para conferir o ano de destino.')
-            novo = dict(resultado, ano=ano_boletim.get(), turma=turma_boletim.get(),
-                        notas=boletim_bimestral.notas_da_conferencia(
-                            [tabela.item(i, 'values') for i in tabela.get_children()]))
-            if pendencias_conferidas.get():
-                novo['pendencias_periodos'] = []
+            atual = estado_boletim.get('resultado') or {}
+            if (tuple(estado_boletim['arquivos']) != arquivos_revisao or
+                    json.dumps(atual.get('extracao_original'), sort_keys=True, ensure_ascii=False) != fonte_revisao):
+                raise ValueError('O documento mudou. Reabra a revisão antes de salvar ou lançar.')
+
+        def atualizar_bloqueios(*_args):
+            motivo = ''
+            try:
+                conferir_contexto()
+                revisao.para_lancamento(linhas_atuais(), pendencias_conferidas.get())
+                if lancamento_em_andamento['ativo'] or ocr_estado['ativo']:
+                    raise ValueError('Aguarde a operação em andamento.')
+            except ValueError as exc:
+                motivo = str(exc)
+            for botao in (botao_lancar_boletim, botao_abrir_boletim, botao_media_boletim):
+                botao.state(['disabled'] if motivo else ['!disabled'])
+            progresso_boletim_var.set(motivo or 'Revisão íntegra e conferida. Notas prontas para salvar ou lançar.')
+
+        def atualizar_visual():
+            pendencias_conferidas.set(False)
+            tabela.delete(*tabela.get_children())
+            for linha in revisao.linhas():
+                tabela.insert('', 'end', values=linha)
+            registros_tabela.delete(*registros_tabela.get_children())
+            for registro in revisao.resultado['registros_importacao']:
+                raw = registro['original'] if isinstance(registro['original'], dict) else {}
+                registros_tabela.insert('', 'end', iid=registro['id'], values=(registro['id'], raw.get('disciplina', ''),
+                    raw.get('bimestre', ''), raw.get('nota', ''), registro['status'], registro['motivo']))
+            contagens = indicadores(revisao.resultado)
+            resumo_integridade.set('Extraídos: {extraidos} | Notas válidas carregadas: {carregados} | '
+                                  'Rejeitados: {rejeitados} | Pendências impeditivas: {impeditivas}'.format(**contagens))
+            atualizar_bloqueios()
+
+        def selecionar_registro(_event=None):
+            if not registros_tabela.selection():
+                return
+            registro_id = registros_tabela.selection()[0]
+            registro = next(r for r in revisao.resultado['registros_importacao'] if r['id'] == registro_id)
+            motivo_registro.set(registro['motivo'])
+            raw = registro['original'] if isinstance(registro['original'], dict) else {}
+            disciplina_edit.set(boletim_bimestral.PADRAO_GEMUL.get(boletim_bimestral._chave_disciplina(raw.get('disciplina', '')), ''))
+            nota_edit.set(str(raw.get('nota', '')))
+            try:
+                bimestre_edit.set(boletim_bimestral.normalizar_bimestre(raw.get('bimestre')))
+            except ValueError:
+                bimestre_edit.set('')
+        registros_tabela.bind('<<TreeviewSelect>>', selecionar_registro)
+
+        def resolver_registro(descartar=False):
+            try:
+                if not registros_tabela.selection():
+                    raise ValueError('Selecione um registro do JSON primeiro.')
+                registro_id = registros_tabela.selection()[0]
+                if descartar:
+                    from tkinter import simpledialog
+                    motivo = simpledialog.askstring('Descarte explícito',
+                        'Por que este registro não deve ser lançado? O original será preservado.', parent=janela)
+                    if motivo is None:
+                        return
+                    revisao.resolver(registro_id, descarte=motivo)
+                else:
+                    revisao.resolver(registro_id, nota=dict(disciplina=disciplina_edit.get(),
+                        bimestre=bimestre_edit.get(), nota=nota_edit.get()))
+                atualizar_visual()
+            except ValueError as exc:
+                messagebox.showwarning('Registro do JSON', str(exc), parent=janela)
+
+        def reprocessar_json_existente():
+            try:
+                conferir_contexto()
+                revisao.reprocessar(linhas_atuais())
+                atualizar_visual()
+            except ValueError as exc:
+                messagebox.showwarning('Reprocessar JSON existente', str(exc), parent=janela)
+
+        acoes_registro = ttk.Frame(janela, padding=(10, 4))
+        acoes_registro.pack(fill='x')
+        ttk.Button(acoes_registro, text='Reprocessar JSON existente', command=reprocessar_json_existente).pack(side='left')
+        ttk.Button(acoes_registro, text='Associar registro à disciplina/bimestre informados',
+                   command=resolver_registro).pack(side='left', padx=5)
+        ttk.Button(acoes_registro, text='Descartar registro com motivo',
+                   command=lambda: resolver_registro(True)).pack(side='left')
+
+        def salvar_revisao(para_lancar=False):
+            conferir_contexto()
+            novo = (revisao.para_lancamento if para_lancar else revisao.para_salvar)(
+                linhas_atuais(), pendencias_conferidas.get())
+            novo.update(ano=ano_boletim.get(), turma=turma_boletim.get())
             # Preserve simulations without inserting them into official grade cells.
             if estado_boletim.get('resultado', {}).get('sugestoes_media'):
                 novo['sugestoes_media'] = estado_boletim['resultado']['sugestoes_media']
@@ -6113,7 +6208,7 @@ def obter_matricula():
 
         def abrir_no_gemul():
             try:
-                validado = salvar_revisao()
+                validado = salvar_revisao(para_lancar=True)
                 if not tabela.selection():
                     raise ValueError('Selecione uma disciplina da tabela para abrir no GEMUL.')
                 disciplina = tabela.item(tabela.selection()[0], 'values')[0]
@@ -6129,7 +6224,7 @@ def obter_matricula():
                 return
             painel = None
             try:
-                validado = salvar_revisao()
+                validado = salvar_revisao(para_lancar=True)
                 boletim_bimestral.exigir_ano_corrente(validado)
                 # The destination class comes from this student's register, not the source school's report card.
                 turma_destino = boletim_bimestral.turma_do_cadastro(carregar_base_rel_aluno(), matricula,
@@ -6172,7 +6267,7 @@ def obter_matricula():
             finally:
                 sessao_gemul.progresso = None
                 lancamento_em_andamento['ativo'] = False
-                botao_lancar_boletim.state(['!disabled'])
+                atualizar_bloqueios()
                 janela.configure(cursor='')
         acoes = ttk.Frame(janela, padding=10)
         acoes.pack(fill='x')
@@ -6180,7 +6275,7 @@ def obter_matricula():
         def complementar_media():
             import boletim_media
             try:
-                atual = salvar_revisao()
+                atual = salvar_revisao(para_lancar=True)
                 boletim_bimestral.exigir_periodos_conferidos(atual)
                 def guardar(simulacao):
                     if (re.sub(r'\D', '', numero_matricula_var.get()) != matricula or
@@ -6192,12 +6287,23 @@ def obter_matricula():
                 boletim_media.abrir_previa(janela, atual, guardar)
             except (ValueError, OSError) as exc:
                 messagebox.showwarning('Média', str(exc), parent=janela)
-        ttk.Button(acoes, text='Complementar notas pela média', command=complementar_media).pack(side='left', padx=4)
-        ttk.Button(acoes, text='Abrir disciplina no GEMUL', command=abrir_no_gemul).pack(side='right')
+        botao_media_boletim = ttk.Button(acoes, text='Complementar notas pela média', command=complementar_media)
+        botao_media_boletim.pack(side='left', padx=4)
+        botao_abrir_boletim = ttk.Button(acoes, text='Abrir disciplina no GEMUL', command=abrir_no_gemul)
+        botao_abrir_boletim.pack(side='right')
         botao_lancar_boletim = ttk.Button(acoes, text='Lançar notas do boletim', command=lancar_boletim_no_gemul)
         botao_lancar_boletim.pack(side='right', padx=8)
         progresso_boletim_var = tk.StringVar(value='Clique em uma nota para corrigir. Células vazias não serão lançadas; zero é uma nota válida.')
         ttk.Label(janela, textvariable=progresso_boletim_var, wraplength=800).pack(padx=10, pady=5)
+        pendencias_conferidas.trace_add('write', atualizar_bloqueios)
+        traces_revisao = [(var, var.trace_add('write', atualizar_bloqueios))
+                         for var in (ano_var, numero_matricula_var, arquivo_boletim_var)]
+        def fechar_traces_revisao(event):
+            if event.widget is janela:
+                for var, trace_id in traces_revisao:
+                    var.trace_remove('write', trace_id)
+        janela.bind('<Destroy>', fechar_traces_revisao, add='+')
+        atualizar_visual()
 
     def ler_boletim_com_ia():
         if ocr_estado['ativo']:

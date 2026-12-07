@@ -28,25 +28,47 @@ SCHEMA = {
     },
     'required': ['numero_matricula', 'nome_aluno', 'ano', 'turma', 'notas'],
 }
+SCHEMA['properties']['notas']['items']['properties']['bimestre']['enum'] = ['', '1', '2', '3', '4']
+
+
+def normalizar_bimestre(valor):
+    """Accept only complete, unambiguous period identifiers, never positions."""
+    if isinstance(valor, bool):
+        raise ValueError('Bimestre ambíguo ou inválido.')
+    texto = normalizar(re.sub(r'[º°ª]', '', str(valor if valor is not None else '')))
+    match = re.fullmatch(r'([1-4])(?:[OA])?(?:\s*BIMESTRE)?', texto)
+    if match:
+        return match[1]
+    for indice, nome in enumerate(('PRIMEIRO', 'SEGUNDO', 'TERCEIRO', 'QUARTO'), 1):
+        if texto in (nome, nome + ' BIMESTRE'):
+            return str(indice)
+    raise ValueError('Bimestre ambíguo ou inválido: informe um único período de 1 a 4.')
+
+
+def normalizar_nota(valor):
+    nota = str(valor if valor is not None else '').strip().replace(',', '.')
+    if not nota or re.fullmatch(r'[-–—]+', nota):
+        return ''
+    if isinstance(valor, bool):
+        raise ValueError('Nota não numérica.')
+    try:
+        numero = Decimal(nota)
+    except InvalidOperation:
+        raise ValueError('Nota não numérica.') from None
+    if not numero.is_finite() or not 0 <= numero <= 10:
+        raise ValueError('Nota fora de 0 a 10.')
+    return format(numero, 'f')
 
 
 def conferir_periodos_extraidos(resultado):
-    """Require explicit column evidence on new AI readings; retain uncertain cells."""
-    original = deepcopy(resultado)
-    notas, pendencias = [], []
-    for item in resultado.get('notas', []):
-        header = normalizar(item.get('cabecalho_bimestre', ''))
-        periodos = re.findall(r'(?<!\d)([1-4])(?!\d)', header)
-        if (len(set(periodos)) != 1 or periodos[0] != str(item.get('bimestre', '')).strip()
-                or any(p in header for p in ('RECUP', 'MEDIA', 'TOTAL', 'FREQUENCIA', 'FALTAS', 'CONSELHO'))):
-            pendencias.append(deepcopy(item))
-        else:
-            notas.append(item)
-    return dict(resultado, notas=notas, pendencias_periodos=pendencias,
-                extracao_original=original)
+    from boletim_revisao import importar_json
+    return importar_json(resultado)
 
 
 def exigir_periodos_conferidos(resultado):
+    if resultado.get('importacao_versao'):
+        from boletim_revisao import exigir_integridade
+        exigir_integridade(resultado)
     if resultado.get('pendencias_periodos'):
         raise ValueError('Há bimestres ambíguos. Confira o documento e resolva as pendências na revisão.')
     if any(n.get('origem') == 'media' for n in resultado.get('notas', [])):
@@ -83,12 +105,11 @@ def validar(resultado, matricula, nome_esperado='', *, ano_selecionado=None):
                 ignoradas.append(nome)
             continue
         nome = PADRAO_GEMUL[chave_disciplina]
-        bimestre = str(item.get('bimestre') or '').strip()
+        bimestre = item.get('bimestre')
         nota = str(item.get('nota') if item.get('nota') is not None else '').strip().replace(',', '.')
         if not nota or re.fullmatch(r'[-–—]+', nota):
             continue
-        if not nome or bimestre not in {'1', '2', '3', '4'}:
-            raise ValueError('Disciplina ou bimestre inválido na leitura do boletim.')
+        bimestre = normalizar_bimestre(bimestre)
         try:
             valor = Decimal(nota)
         except InvalidOperation:
@@ -102,10 +123,12 @@ def validar(resultado, matricula, nome_esperado='', *, ano_selecionado=None):
             continue
         identidades[chave] = valor
         notas.append({'disciplina': nome, 'bimestre': bimestre, 'nota': format(valor, 'f')})
-    if not notas and not resultado.get('pendencias_periodos'):
+    if not notas and not resultado.get('pendencias_periodos') and not resultado.get('importacao_versao'):
         raise ValueError('Nenhuma nota bimestral legível das disciplinas padrão do GEMUL encontrada no boletim.')
     metadados = {key: deepcopy(resultado[key]) for key in
-                 ('pendencias_periodos', 'extracao_original', 'sugestoes_media') if key in resultado}
+                 ('pendencias_periodos', 'extracao_original', 'sugestoes_media', 'importacao_versao',
+                  'registros_importacao', 'correcoes_manuais', 'resolucoes_importacao',
+                  'revisao_concluida') if key in resultado}
     if 'sugestoes_media' in metadados:
         metadados['sugestoes_media'] = [s for s in metadados['sugestoes_media']
             if s.get('numero_matricula') == matricula and str(s.get('ano')) == ano]
@@ -120,7 +143,7 @@ def linhas_conferencia(notas):
     for item in notas:
         nome = item['disciplina']
         linha = linhas.setdefault(nome, [nome, '', '', '', ''])
-        indice = int(item['bimestre'])
+        indice = int(normalizar_bimestre(item['bimestre']))
         if indice not in range(1, 5):
             raise ValueError('Bimestre inválido na conferência.')
         nota = str(item['nota'])

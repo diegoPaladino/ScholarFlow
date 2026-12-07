@@ -5,6 +5,23 @@
   "alteracoes": [
     {
       "data": "2026-12-07",
+      "tipo": "P0: recover extracted report-card JSON into the correct review cells",
+      "arquivos": ["main.py", "boletim_bimestral.py", "boletim_revisao.py", "test_boletim_json_revisao.py", "README.md"],
+      "resumo": [
+        "Normalize explicit numeric, ordinal and written Portuguese period identifiers before validation; preserve decimal commas, zero and empty positions.",
+        "Recover existing original JSON and old pending caches without another scan or API call; preserve populated cached cells, tracked corrections and explicit deletions.",
+        "Show per-record import outcomes and counts; require explicit association or justified discard for unresolved records.",
+        "Disable browser launch and average suggestions until valid grades, source/view consistency and mandatory review are satisfied; the checkbox cannot clear blocking issues.",
+        "Use one canonical review snapshot for the table, local persistence and browser payload; retain original extraction and correction/resolution audit data."
+      ],
+      "validacao": [
+        "Synthetic normalization, recovery, duplicate/conflict, zero, manual edit/deletion, persistence and blocking tests; Tk interaction and intercepted browser POST verification.",
+        "Read-only local audit recovered all 27 records in the latest cache, previously containing zero loaded grades; no school records or grade values included in public evidence.",
+        "Specific tests and general regression results are recorded in the private FEEDBACK_ATUAL delivery; no real OpenAI or GEMUL operations."
+      ]
+    },
+    {
+      "data": "2026-12-07",
       "tipo": "Report-card period evidence, scanner compatibility, OCR regions and average simulations",
       "arquivos": ["main.py", "boletim_bimestral.py", "boletim_media.py", "scanner_service.py", "scanner_ui.py", "README.md", "test_boletim_periodos.py", "test_boletim_media.py", "test_scanner_modes.py", "test_scanner_service.py", "test_scanner_ui.py", "test_ocr_workflow.py", "test_orientacao_ocr.py"],
       "resumo": [

@@ -1,6 +1,7 @@
 import ast
 from datetime import datetime
 import os
+import json
 from pathlib import Path
 import re
 import tkinter as tk
@@ -55,23 +56,25 @@ class ConferenciaLayoutTests(unittest.TestCase):
                            dict(disciplina='ARTES', bimestre='2', nota='8.5'),
                            dict(disciplina='MATEMÁTICA', bimestre='1', nota='9')])
         state = {'resultado': data, 'arquivos': []}
-        env = dict(tk=tk, ttk=ttk, root=self.root, re=re, os=os, datetime=datetime,
+        env = dict(tk=tk, ttk=ttk, root=self.root, re=re, os=os, json=json, datetime=datetime,
                    __file__=str(Path('main.py').resolve()), boletim_bimestral=boletim,
                    estado_boletim=state, numero_matricula_var=tk.StringVar(self.root, value='202600001'),
                    ano_var=tk.StringVar(self.root, value='2026'),
                    status_boletim_var=tk.StringVar(self.root), carregar_base_rel_aluno=lambda: [],
-                   messagebox=Mock())
+                   arquivo_boletim_var=tk.StringVar(self.root),
+                   lancamento_em_andamento={'ativo': False}, ocr_estado={'ativo': False}, messagebox=Mock())
         self.load('revisar_boletim', env)()
         window = next(w for w in self.root.winfo_children() if isinstance(w, tk.Toplevel))
         self.root.update()
         widgets = list(self.children(window))
-        table = next(w for w in widgets if isinstance(w, ttk.Treeview))
+        # The source-audit panel has its own Treeview; target the grade columns.
+        table = next(w for w in widgets if isinstance(w, ttk.Treeview) and 'b1' in w['columns'])
         self.assertEqual(tuple(table['columns']), ('disciplina', 'b1', 'b2', 'b3', 'b4'))
         rows = table.get_children()
         self.assertEqual(len(rows), 2)
         self.assertEqual(tuple(table.item(rows[0], 'values')), ('ARTES', '0', '8.5', '', ''))
         table.selection_set(rows[0])
-        combo = next(w for w in widgets if isinstance(w, ttk.Combobox))
+        combo = next(w for w in widgets if isinstance(w, ttk.Combobox) and tuple(w['values']) == ('1', '2', '3', '4'))
         combo.set('2')
         combo.event_generate('<<ComboboxSelected>>')
         self.root.update()
